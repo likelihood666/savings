@@ -49,6 +49,7 @@
   .save-btn{width:100%;padding:15px;border:none;border-radius:12px;background:#4f8cff;
             color:#fff;font-size:16px;font-weight:600;margin-top:6px}
 </style>
+<link rel="manifest" href="./manifest.json">
 </head>
 <body>
 
@@ -170,6 +171,11 @@
   };
 
   load(); render();
+</script>
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js');
+  }
 </script>
 </body>
 </html>
