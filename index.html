@@ -86,6 +86,10 @@
     </div>
     <div class="field">
       <label>金额（元）</label>
+     <div class="field">
+       <label>日期（哪一天）</label>
+       <input type="date" id="dateInput">
+     </div>
       <input type="number" id="amountInput" placeholder="0.00" inputmode="decimal">
     </div>
     <div class="field">
@@ -112,6 +116,20 @@
   };
   const esc = s => (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+ /* 日期字符串 <-> 当天零点时间戳 */
+ const todayStr = () => {
+   const d = new Date(), p = v => String(v).padStart(2, '0');
+   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+ };
+ const dateToTs = s => {
+   const [y, m, d] = s.split('-').map(Number);
+   return new Date(y, m - 1, d, 0, 0, 0).getTime();
+ };
+ const fmtDate = ts => {
+   const d = new Date(ts), p = v => String(v).padStart(2, '0');
+   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+ };
+ 
   function render() {
     let totalIn = 0, totalOut = 0;
     records.forEach(r => r.type === 'in' ? totalIn += r.amount : totalOut += r.amount);
@@ -121,7 +139,7 @@
     document.getElementById('count').textContent = records.length;
 
     const list = document.getElementById('list');
-    const sorted = [...records].sort((a, b) => b.time - a.time);
+    const sorted = [...records].sort((a, b) => b.time - a.time || b.id - a.id);
     if (!sorted.length) { list.innerHTML = '<div class="empty">还没有记录，点右下角 ＋ 记一笔吧</div>'; return; }
 
     list.innerHTML = sorted.map(r => `
@@ -129,7 +147,7 @@
         <div class="icon ${r.type}">${r.type === 'in' ? '↓' : '↑'}</div>
         <div class="info">
           <div class="note">${esc(r.note) || (r.type === 'in' ? '存入' : '取出')}</div>
-          <div class="time">${fmtTime(r.time)}</div>
+          <div class="time">${fmtDate(r.time)}</div>
         </div>
         <div class="amount ${r.type}">${r.type === 'in' ? '+' : '-'}${fmtMoney(r.amount).slice(1)}</div>
         <button class="del" data-id="${r.id}">✕</button>
@@ -150,6 +168,7 @@
     document.getElementById('amountInput').value = '';
     document.getElementById('noteInput').value = '';
     currentType = 'in';
+    document.getElementById('dateInput').value = todayStr();
     document.querySelectorAll('.type-switch button')
       .forEach(b => b.classList.toggle('active', b.dataset.type === 'in'));
     setTimeout(() => document.getElementById('amountInput').focus(), 120);
@@ -167,19 +186,23 @@
     };
   });
 
-  document.getElementById('saveBtn').onclick = () => {
-    const amount = parseFloat(document.getElementById('amountInput').value);
-    if (!amount || amount <= 0) { alert('请输入正确的金额'); return; }
-    records.push({
-      id: Date.now(),
-      type: currentType,
-      amount: Math.round(amount * 100) / 100,
-      note: document.getElementById('noteInput').value.trim(),
-      time: Date.now()          // ← 自动记录时间
-    });
-    save(); render();
-    document.getElementById('mask').classList.remove('show');
-  };
+ document.getElementById('saveBtn').onclick = () => {
+   const amount = parseFloat(document.getElementById('amountInput').value);
+   if (!amount || amount <= 0) { alert('请输入正确的金额'); return; }
+ 
+   const dateStr = document.getElementById('dateInput').value;
+   if (!dateStr) { alert('请选择日期'); return; }
+ 
+   records.push({
+     id: Date.now(),
+     type: currentType,
+     amount: Math.round(amount * 100) / 100,
+     note: document.getElementById('noteInput').value.trim(),
+     time: dateToTs(dateStr)          // ← 只精确到当天，不再是 Date.now()
+   });
+   save(); render();
+   document.getElementById('mask').classList.remove('show');
+ };
 
   load(); render();
  /* ---------- 导出 ---------- */
