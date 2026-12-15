@@ -69,10 +69,12 @@
 </header>
 
 <div class="toolbar">
-  <button id="exportBtn">📤 导出备份</button>
-  <button id="importBtn">📥 导入备份</button>
+  <button id="chooseDirBtn">📁 备份文件夹</button>
+  <button id="exportBtn">📤 导出</button>
+  <button id="importBtn">📥 导入</button>
   <input type="file" id="fileInput" accept=".json,application/json" style="display:none">
 </div>
+<div id="dirLabel" style="padding:6px 14px 0;font-size:12px;color:#888"></div>
  
 <div class="list" id="list"></div>
 <button class="add-btn" id="addBtn">＋</button>
@@ -205,41 +207,76 @@
  };
 
   load(); render();
+ updateDirLabel();
  /* ---------- 导出 ---------- */
-document.getElementById('exportBtn').onclick = () => {
+document.getElementById('exportBtn').onclick = async () => {
   if (!records.length) { alert('还没有记录可导出'); return; }
 
   const payload = {
-    app: 'savings',
-    version: 1,
+    app: 'savings', version: 1,
     exportedAt: new Date().toISOString(),
-    count: records.length,
-    records: records
+    count: records.length, records
   };
   const json = JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: 'application/json' });
-  const url  = URL.createObjectURL(blob);
-
   const d = new Date(), p = v => String(v).padStart(2, '0');
   const name = `savings-backup-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}`
              + `-${p(d.getHours())}${p(d.getMinutes())}.json`;
 
+  /* ① 已选择过文件夹，直接写入 */
+  let handle = null;
+  try { handle = await loadDirHandle(); } catch (e) {}
+  if (handle) {
+    try {
+      if (await ensurePermission(handle)) {
+        const fh = await handle.getFileHandle(name, { create: true });
+        const w = await fh.createWritable();
+        await w.write(blob);
+        await w.close();
+        alert(`已导出到文件夹「${handle.name}」：\n${name}`);
+        return;
+      }
+    } catch (e) {
+      console.warn('写入所选文件夹失败，改用其他方式', e);
+    }
+  }
+
+  /* ② 支持 showSaveFilePicker 时，弹“另存为” */
+  if (window.showSaveFilePicker) {
+    try {
+      const fh = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'JSON 备份文件', accept: { 'application/json': ['.json'] } }]
+      });
+      const w = await fh.createWritable();
+      await w.write(blob);
+      await w.close();
+      alert('已保存到你选择的位置。');
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+
+  /* ③ Android 推荐：系统分享面板 → 保存到文件 → 选文件夹 */
+  const file = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: '存钱记账备份' });
+      alert('请在弹出的系统面板中选择「保存到文件」，并选 Download 或 Documents 文件夹。\n下次导入时文件选择器会默认打开该文件夹。');
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+
+  /* ④ 最后回退：自动下载 */
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-
-  // 如果能分享文件，再给一个"分享到微信/网盘"的机会
-  if (navigator.canShare && navigator.canShare({ files: [new File([blob], name, { type: 'application/json' })] })) {
-    if (confirm(`已下载到「下载」文件夹：${name}\n\n要不要顺便分享到微信/网盘做异地备份？`)) {
-      navigator.share({
-        files: [new File([blob], name, { type: 'application/json' })],
-        title: '存钱记账备份'
-      }).catch(() => {});
-    }
-  } else {
-    alert(`已导出：${name}\n文件保存在手机「下载 / Downloads」文件夹`);
-  }
+  alert(`已自动下载：${name}\n如果找不到，请用文件管理器到 Download 文件夹查看。`);
 };
 
 /* ---------- 导入 ---------- */
@@ -281,6 +318,65 @@ document.getElementById('fileInput').onchange = e => {
     e.target.value = '';   // 清空，方便重复选同一个文件
   };
   reader.readAsText(file);
+};
+/* ---------- IndexedDB 保存文件夹句柄 ---------- */
+const DB_NAME = 'savings-db', STORE = 'handles';
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function saveDirHandle(handle) {
+  const db = await openDB();
+  await new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(handle, 'backupDir');
+    tx.oncomplete = res;
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function loadDirHandle() {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const req = tx.objectStore(STORE).get('backupDir');
+    req.onsuccess = () => res(req.result || null);
+    req.onerror = () => rej(req.error);
+  });
+}
+async function ensurePermission(handle) {
+  if (!handle) return false;
+  const opts = { mode: 'readwrite' };
+  if (await handle.queryPermission(opts) === 'granted') return true;
+  if (await handle.requestPermission(opts) === 'granted') return true;
+  return false;
+}
+function updateDirLabel() {
+  const name = localStorage.getItem('backupDirName');
+  const el = document.getElementById('dirLabel');
+  el.textContent = name
+    ? `当前备份文件夹：${name}`
+    : '未选择备份文件夹（导出时会让你选择保存位置）';
+}
+
+/* ---------- 选择备份文件夹 ---------- */
+document.getElementById('chooseDirBtn').onclick = async () => {
+  if (!window.showDirectoryPicker) {
+    alert('当前浏览器不支持选择文件夹。\n\nAndroid Chrome 请这样操作：\n点「导出」→ 系统分享面板 → 选择「保存到文件」→ 选 Download 或 Documents 文件夹。\n下次导入时，文件选择器会默认打开这个文件夹。');
+    return;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    await saveDirHandle(handle);
+    localStorage.setItem('backupDirName', handle.name);
+    updateDirLabel();
+    alert(`已选择备份文件夹：${handle.name}\n以后导出会直接保存到这里。`);
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('选择文件夹失败：' + e.message);
+  }
 };
 </script>
 <script>
