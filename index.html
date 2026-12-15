@@ -32,6 +32,11 @@
   .amount.in{color:#12a150}.amount.out{color:#e5484d}
   .del{border:none;background:none;color:#ccc;font-size:16px;padding:4px}
   .empty{text-align:center;color:#aaa;padding:70px 0;font-size:14px}
+  .toolbar{display:flex;gap:10px;padding:12px 12px 0}
+  .toolbar button{flex:1;padding:11px;border:none;border-radius:12px;
+    background:#fff;color:#4f8cff;font-size:14px;font-weight:600;
+    box-shadow:0 1px 4px rgba(0,0,0,.05)}
+  .toolbar button:active{background:#eef4ff}
   .mask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end;z-index:10}
   .mask.show{display:flex}
   .sheet{background:#fff;width:100%;border-radius:20px 20px 0 0;padding:18px 16px 28px;
@@ -63,6 +68,12 @@
   </div>
 </header>
 
+<div class="toolbar">
+  <button id="exportBtn">📤 导出备份</button>
+  <button id="importBtn">📥 导入备份</button>
+  <input type="file" id="fileInput" accept=".json,application/json" style="display:none">
+</div>
+ 
 <div class="list" id="list"></div>
 <button class="add-btn" id="addBtn">＋</button>
 
@@ -171,6 +182,83 @@
   };
 
   load(); render();
+ /* ---------- 导出 ---------- */
+document.getElementById('exportBtn').onclick = () => {
+  if (!records.length) { alert('还没有记录可导出'); return; }
+
+  const payload = {
+    app: 'savings',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    count: records.length,
+    records: records
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+
+  const d = new Date(), p = v => String(v).padStart(2, '0');
+  const name = `savings-backup-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}`
+             + `-${p(d.getHours())}${p(d.getMinutes())}.json`;
+
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+  // 如果能分享文件，再给一个"分享到微信/网盘"的机会
+  if (navigator.canShare && navigator.canShare({ files: [new File([blob], name, { type: 'application/json' })] })) {
+    if (confirm(`已下载到「下载」文件夹：${name}\n\n要不要顺便分享到微信/网盘做异地备份？`)) {
+      navigator.share({
+        files: [new File([blob], name, { type: 'application/json' })],
+        title: '存钱记账备份'
+      }).catch(() => {});
+    }
+  } else {
+    alert(`已导出：${name}\n文件保存在手机「下载 / Downloads」文件夹`);
+  }
+};
+
+/* ---------- 导入 ---------- */
+document.getElementById('importBtn').onclick = () =>
+  document.getElementById('fileInput').click();
+
+document.getElementById('fileInput').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try {
+      const data = JSON.parse(ev.target.result);
+      const incoming = Array.isArray(data) ? data : data.records;
+      if (!Array.isArray(incoming)) throw new Error('文件里找不到记录数组');
+
+      const valid = incoming.filter(r =>
+        r && typeof r.amount === 'number' && r.amount > 0 &&
+        (r.type === 'in' || r.type === 'out') &&
+        typeof r.time === 'number'
+      );
+      if (!valid.length) throw new Error('没有可识别的有效记录');
+
+      const map = new Map(records.map(r => [r.id, r]));
+      let added = 0;
+      valid.forEach(r => {
+        // 老文件没有 id 时补一个，避免覆盖
+        const id = r.id ?? r.time;
+        if (!map.has(id)) { map.set(id, { ...r, id }); added++; }
+      });
+
+      records = Array.from(map.values());
+      save(); render();
+      alert(`导入成功：新增 ${added} 条，当前共 ${records.length} 条记录`);
+    } catch (err) {
+      alert('导入失败：' + err.message);
+    }
+    e.target.value = '';   // 清空，方便重复选同一个文件
+  };
+  reader.readAsText(file);
+};
 </script>
 <script>
   if ('serviceWorker' in navigator) {
