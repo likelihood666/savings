@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>存钱记账</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:#f5f6fa;color:#222;padding-bottom:90px}
+  header{background:linear-gradient(135deg,#4f8cff,#2f6bdb);color:#fff;
+         padding:22px 16px 26px;border-radius:0 0 22px 22px}
+  .balance-label{font-size:13px;opacity:.85}
+  .balance{font-size:34px;font-weight:700;margin-top:4px}
+  .stats{display:flex;gap:22px;margin-top:14px;font-size:15px}
+  .stats span{display:block;opacity:.8;font-size:12px;margin-bottom:2px}
+  .add-btn{position:fixed;right:18px;bottom:26px;width:60px;height:60px;
+           border-radius:50%;background:#4f8cff;color:#fff;font-size:32px;
+           line-height:60px;text-align:center;border:none;
+           box-shadow:0 6px 18px rgba(79,140,255,.45)}
+  .list{padding:12px}
+  .item{background:#fff;border-radius:14px;padding:12px 14px;margin-bottom:10px;
+        display:flex;align-items:center;gap:12px;box-shadow:0 1px 4px rgba(0,0,0,.05)}
+  .icon{width:38px;height:38px;border-radius:50%;flex:0 0 38px;
+        display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700}
+  .icon.in{background:#e6f7ee;color:#12a150}
+  .icon.out{background:#fdecec;color:#e5484d}
+  .info{flex:1;min-width:0}
+  .note{font-size:15px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .time{font-size:12px;color:#999;margin-top:3px}
+  .amount{font-size:16px;font-weight:600}
+  .amount.in{color:#12a150}.amount.out{color:#e5484d}
+  .del{border:none;background:none;color:#ccc;font-size:16px;padding:4px}
+  .empty{text-align:center;color:#aaa;padding:70px 0;font-size:14px}
+  .mask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end;z-index:10}
+  .mask.show{display:flex}
+  .sheet{background:#fff;width:100%;border-radius:20px 20px 0 0;padding:18px 16px 28px;
+         animation:up .22s ease}
+  @keyframes up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+  .sheet h3{margin:0 0 14px;font-size:17px;text-align:center}
+  .type-switch{display:flex;background:#f1f2f6;border-radius:12px;padding:4px;margin-bottom:14px}
+  .type-switch button{flex:1;border:none;background:none;padding:10px;border-radius:9px;font-size:15px;color:#666}
+  .type-switch button.active{background:#fff;color:#222;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .field{margin-bottom:12px}
+  .field label{font-size:13px;color:#888;display:block;margin-bottom:6px}
+  .field input{width:100%;padding:13px 14px;border:1px solid #e3e5ea;border-radius:12px;
+               font-size:16px;outline:none}
+  .field input:focus{border-color:#4f8cff}
+  .save-btn{width:100%;padding:15px;border:none;border-radius:12px;background:#4f8cff;
+            color:#fff;font-size:16px;font-weight:600;margin-top:6px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="balance-label">当前余额</div>
+  <div class="balance" id="balance">¥0.00</div>
+  <div class="stats">
+    <div><span>总存入</span><b id="totalIn">¥0</b></div>
+    <div><span>总取出</span><b id="totalOut">¥0</b></div>
+    <div><span>笔数</span><b id="count">0</b></div>
+  </div>
+</header>
+
+<div class="list" id="list"></div>
+<button class="add-btn" id="addBtn">＋</button>
+
+<div class="mask" id="mask">
+  <div class="sheet">
+    <h3>记一笔</h3>
+    <div class="type-switch">
+      <button data-type="in" class="active">存钱</button>
+      <button data-type="out">取钱</button>
+    </div>
+    <div class="field">
+      <label>金额（元）</label>
+      <input type="number" id="amountInput" placeholder="0.00" inputmode="decimal">
+    </div>
+    <div class="field">
+      <label>备注意图</label>
+      <input type="text" id="noteInput" placeholder="例如：工资存入 / 买手机" maxlength="50">
+    </div>
+    <button class="save-btn" id="saveBtn">保存</button>
+  </div>
+</div>
+
+<script>
+  const KEY = 'savings_records_v1';
+  let records = [];
+  let currentType = 'in';
+
+  const load = () => { try { records = JSON.parse(localStorage.getItem(KEY)) || []; }
+                       catch (e) { records = []; } };
+  const save = () => localStorage.setItem(KEY, JSON.stringify(records));
+
+  const fmtMoney = n => '¥' + (Math.round(n * 100) / 100).toFixed(2);
+  const fmtTime = ts => {
+    const d = new Date(ts), p = v => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const esc = s => (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function render() {
+    let totalIn = 0, totalOut = 0;
+    records.forEach(r => r.type === 'in' ? totalIn += r.amount : totalOut += r.amount);
+    document.getElementById('balance').textContent = fmtMoney(totalIn - totalOut);
+    document.getElementById('totalIn').textContent = fmtMoney(totalIn);
+    document.getElementById('totalOut').textContent = fmtMoney(totalOut);
+    document.getElementById('count').textContent = records.length;
+
+    const list = document.getElementById('list');
+    const sorted = [...records].sort((a, b) => b.time - a.time);
+    if (!sorted.length) { list.innerHTML = '<div class="empty">还没有记录，点右下角 ＋ 记一笔吧</div>'; return; }
+
+    list.innerHTML = sorted.map(r => `
+      <div class="item">
+        <div class="icon ${r.type}">${r.type === 'in' ? '↓' : '↑'}</div>
+        <div class="info">
+          <div class="note">${esc(r.note) || (r.type === 'in' ? '存入' : '取出')}</div>
+          <div class="time">${fmtTime(r.time)}</div>
+        </div>
+        <div class="amount ${r.type}">${r.type === 'in' ? '+' : '-'}${fmtMoney(r.amount).slice(1)}</div>
+        <button class="del" data-id="${r.id}">✕</button>
+      </div>`).join('');
+
+    list.querySelectorAll('.del').forEach(btn => {
+      btn.onclick = () => {
+        if (confirm('删除这条记录？')) {
+          records = records.filter(r => r.id !== Number(btn.dataset.id));
+          save(); render();
+        }
+      };
+    });
+  }
+
+  document.getElementById('addBtn').onclick = () => {
+    document.getElementById('mask').classList.add('show');
+    document.getElementById('amountInput').value = '';
+    document.getElementById('noteInput').value = '';
+    currentType = 'in';
+    document.querySelectorAll('.type-switch button')
+      .forEach(b => b.classList.toggle('active', b.dataset.type === 'in'));
+    setTimeout(() => document.getElementById('amountInput').focus(), 120);
+  };
+
+  document.getElementById('mask').onclick = e => {
+    if (e.target === e.currentTarget) e.currentTarget.classList.remove('show');
+  };
+
+  document.querySelectorAll('.type-switch button').forEach(btn => {
+    btn.onclick = () => {
+      currentType = btn.dataset.type;
+      document.querySelectorAll('.type-switch button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    };
+  });
+
+  document.getElementById('saveBtn').onclick = () => {
+    const amount = parseFloat(document.getElementById('amountInput').value);
+    if (!amount || amount <= 0) { alert('请输入正确的金额'); return; }
+    records.push({
+      id: Date.now(),
+      type: currentType,
+      amount: Math.round(amount * 100) / 100,
+      note: document.getElementById('noteInput').value.trim(),
+      time: Date.now()          // ← 自动记录时间
+    });
+    save(); render();
+    document.getElementById('mask').classList.remove('show');
+  };
+
+  load(); render();
+</script>
+</body>
+</html>
