@@ -184,6 +184,10 @@ header{background:linear-gradient(135deg,#4f8cff,#2f6bdb);color:#fff;
   <button class="add-book-btn" id="addBookBtn">＋ 新建账本</button>
   <div class="backup-section">
     <h4>数据备份</h4>
+     <div class="backup-buttons" style="margin-bottom:10px">
+       <button id="chooseDirBtn">📁 选择备份文件夹</button>
+     </div>
+     <div id="dirLabel" style="padding:0 4px 8px;font-size:12px;color:#888"></div>
     <div class="backup-buttons">
       <button id="exportBtn">📤 导出</button>
       <button id="importBtn">📥 导入</button>
@@ -616,22 +620,134 @@ document.getElementById('addBookBtn').onclick = () => {
   saveBooks(); currentBookId = id; saveCurrentBook();
   renderBooks(); renderHeader(); renderRecords();
 };
+     
+/* ---------- IndexedDB 保存目录句柄 ---------- */
+const DB_NAME = 'savings-fs', STORE = 'dir-handles';
 
+function openFSDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveDirHandle(handle) {
+  const db = await openFSDB();
+  await new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(handle, 'backupDir');
+    tx.oncomplete = res;
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+async function loadDirHandle() {
+  const db = await openFSDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const req = tx.objectStore(STORE).get('backupDir');
+    req.onsuccess = () => res(req.result || null);
+    req.onerror = () => rej(req.error);
+  });
+}
+
+async function ensureDirPermission(handle) {
+  if (!handle) return false;
+  const opts = { mode: 'readwrite' };
+  if (await handle.queryPermission(opts) === 'granted') return true;
+  if (await handle.requestPermission(opts) === 'granted') return true;
+  return false;
+}
+
+function updateDirLabel() {
+  const el = document.getElementById('dirLabel');
+  if (!el) return;
+  const name = localStorage.getItem('backupDirName');
+  el.textContent = name
+    ? `当前备份文件夹：${name}`
+    : '尚未选择备份文件夹，导出时会让你手动选位置。';
+}
+
+document.getElementById('chooseDirBtn').onclick = async () => {
+  if (!window.showDirectoryPicker) {
+    alert('当前浏览器不支持选择文件夹。请使用 Chrome 132+ 在 HTTPS 环境下访问。');
+    return;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({
+      mode: 'readwrite',
+      startIn: 'documents'
+    });
+    await saveDirHandle(handle);
+    localStorage.setItem('backupDirName', handle.name);
+    updateDirLabel();
+    alert(`已记住备份文件夹：${handle.name}\n以后导出会优先写入这里。`);
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('选择文件夹失败：' + e.message);
+  }
+};
+     
 document.getElementById('exportBtn').onclick = async () => {
   if (!records.length && !books.length) { alert('还没有可导出的数据'); return; }
-  const payload = { app: 'savings', version: 2, exportedAt: new Date().toISOString(), books, records };
+
+  const payload = {
+    app: 'savings', version: 2,
+    exportedAt: new Date().toISOString(),
+    books, records
+  };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const d = new Date(), p = v => String(v).padStart(2, '0');
-  const name = `savings-backup-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+  const name = `savings-backup-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}`
+             + `-${p(d.getHours())}${p(d.getMinutes())}.json`;
 
+  /* ① 尝试使用已保存的目录句柄 */
+  let dirHandle = null;
+  try { dirHandle = await loadDirHandle(); } catch (e) {}
+
+  if (dirHandle) {
+    try {
+      if (await ensureDirPermission(dirHandle)) {
+        const fh = await dirHandle.getFileHandle(name, { create: true });
+        const w = await fh.createWritable();
+        await w.write(blob);
+        await w.close();
+        alert(`已导出到「${dirHandle.name}」：\n${name}`);
+        return;
+      }
+    } catch (e) {
+      console.warn('写入已选文件夹失败，将尝试其他方式', e);
+    }
+  }
+
+  /* ② 回退：showSaveFilePicker（Android Chrome 同样支持） */
+  if (window.showSaveFilePicker) {
+    try {
+      const fh = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'JSON 备份', accept: { 'application/json': ['.json'] } }]
+      });
+      const w = await fh.createWritable();
+      await w.write(blob);
+      await w.close();
+      alert('已保存到你选择的位置。\n提示：下次可先点「选择备份文件夹」记住目录，导出会更快捷。');
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+
+  /* ③ 最终回退：系统分享面板 */
   const file = new File([blob], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: '存钱记账备份' });
-      alert('请在弹出的系统面板中选「保存到文件」，并选 Download 或 Documents 文件夹。\n下次导入时文件选择器会默认打开该文件夹。');
       return;
     } catch (e) { if (e.name === 'AbortError') return; }
   }
+
+  /* ④ 最末回退：a[download] */
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
@@ -684,6 +800,7 @@ loadData();
 renderHeader();
 renderRecords();
 renderBooks();
+updateDirLabel();
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
 </script>
